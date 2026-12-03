@@ -1,8 +1,9 @@
 """Output files (spec section 11): the library, the full candidate pool, the report and the manifest.
 
 `curated.ant` is the library EnsGen loads: the drawn templates and curated processes, each with an explanatory comment
-block so people can read and edit it. It holds no build date, so the same inputs give a byte-identical file; the date
-is in manifest.json.
+block so people can read and edit it. Its header also lists the vocabulary entities the library uses (the spec's
+`vocabulary.used.yaml`, kept in the library instead of a separate file). It holds no build date, so the same inputs
+give a byte-identical file; the date is in manifest.json.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ import json
 from pathlib import Path
 
 from . import __version__
+from .config import Entity
 from .extract import ModelResult
 from .process import Process, entry_text
 from .select import Replacement
@@ -43,9 +45,46 @@ def _library_text(title: str, entries: list[Process], header: list[str]) -> str:
     return "\n".join(out)
 
 
+def used_entities(entries: list[Process]) -> dict[str, dict[str, list[str]]]:
+    """Entity name -> {"species": library species ids, "processes": process ids} for the curated entries.
+
+    Templates use placeholder species, not entities, so they add nothing.
+    """
+    out: dict[str, dict[str, set[str]]] = {}
+    for p in entries:
+        if p.kind != "curated":
+            continue
+        for sid, comp in p.compartments.items():
+            ent = sid[: -len(comp) - 1] if sid.endswith("_" + comp) else sid
+            u = out.setdefault(ent, {"species": set(), "processes": set()})
+            u["species"].add(sid)
+            u["processes"].add(p.pid)
+    return {e: {k: sorted(v) for k, v in u.items()} for e, u in sorted(out.items())}
+
+
+def _entity_lines(entries: list[Process], vocabulary: dict[str, Entity]) -> list[str]:
+    """Header lines listing the vocabulary entities the curated entries use: class, unit, species ids, processes."""
+    used = used_entities(entries)
+    out = [f"Entities used ({len(used)} of {len(vocabulary)} in vocabulary.yaml; templates use placeholders, not "
+           "entities):"]
+    for name, u in used.items():
+        e = vocabulary.get(name)
+        if e is None:   # cannot happen for a library built from this vocabulary; validate reports it
+            what = "NOT IN vocabulary.yaml"
+        else:
+            what = f"{e.cls}, {e.unit}" + (f", molar mass {e.molar_mass:g}" if e.molar_mass is not None else "")
+        out.append(f"  {name} ({what}): {', '.join(u['species'])}; used by {', '.join(u['processes'])}")
+    unused = sorted(set(vocabulary) - set(used))
+    if unused:
+        out.append("Entities in vocabulary.yaml not used here:")
+        out += [f"  {', '.join(unused[i:i + 6])}" for i in range(0, len(unused), 6)]
+    return out
+
+
 def write_outputs(out_dir: Path, *, results: list[ModelResult], pool: list[Process], drawn: list[Process],
                   gaps: list[Replacement], size: int | None, seed: int, time_unit: str,
-                  input_hashes: dict[str, str]) -> dict[str, Path]:
+                  input_hashes: dict[str, str],
+                  vocabulary: dict[str, Entity] | None = None) -> dict[str, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     inputs_hash = sha256(json.dumps(input_hashes, sort_keys=True).encode())[:16]
     n_cur = sum(p.kind == "curated" for p in pool)
@@ -61,9 +100,10 @@ def write_outputs(out_dir: Path, *, results: list[ModelResult], pool: list[Proce
         for g in gaps:
             header.append(f"  {g.pid}  {g.title}: " + (g.replaced_by or "NO REPLACEMENT in this draw"
                                                       + (f" (would need {g.candidates[0]})" if g.candidates else "")))
-    library = _library_text("EnsGen process library", drawn, header)
+    vocabulary = vocabulary or {}
+    library = _library_text("EnsGen process library", drawn, header + [""] + _entity_lines(drawn, vocabulary))
     pool_text = _library_text("EnsGen candidate pool (every process the library is drawn from; EnsGen does not load "
-                              "this file)", pool, header[:3])
+                              "this file)", pool, header[:3] + [""] + _entity_lines(pool, vocabulary))
     paths = {"library": out_dir / "curated.ant", "pool": out_dir / "pool.ant",
              "report_json": out_dir / "report.json", "report_html": out_dir / "report.html",
              "manifest": out_dir / "manifest.json"}

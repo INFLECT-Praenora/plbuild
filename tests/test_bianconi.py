@@ -69,3 +69,17 @@ def test_broken_conversion_fails_reconstruction(built):
                         info["volumes"], 2000)
     assert not check.ok
     assert "differs first at t =" in check.messages[0]
+
+
+def test_library_header_lists_used_entities(built):
+    from plbuild.writer import used_entities
+    d, inputs, res = built
+    text = (d / "out" / "curated.ant").read_text(encoding="utf-8")
+    header = text[: text.index("// @process")]
+    used = used_entities(res.drawn)
+    assert used and f"Entities used ({len(used)} of {len(inputs.vocabulary)} in vocabulary.yaml" in header
+    for name, u in used.items():
+        e = inputs.vocabulary[name]
+        assert f"//   {name} ({e.cls}, {e.unit}): {', '.join(u['species'])}; used by" in header
+    for name in set(inputs.vocabulary) - set(used):
+        assert name in header.split("not used here:")[1]

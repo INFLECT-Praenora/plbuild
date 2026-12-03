@@ -15,18 +15,18 @@ changes as we learn what works.
 | Milestone | Content | State |
 | --- | --- | --- |
 | L0 | Package skeleton, config loading, CLI stubs, CI | done |
-| L1 | Fetch and cache, `search` | not started; models are read from a local `sbml:` file |
+| L1 | Fetch and cache, `search` | dropped; models are read from a local `sbml:` file |
 | L2 | Reaction extraction and exclusion rules | done |
-| L3 | Vocabulary, overrides, species and compartment mapping | done, except the vocabulary output file |
-| L4 | Units, compartment factor, stoichiometry scaling | compartment factor done; only identity unit conversion |
-| L5 | Identity keys, merging, writer, report, manifest | done, except merging parameter values across models |
+| L3 | Vocabulary, overrides, species and compartment mapping | done; the entities used are listed in the `curated.ant` header instead of a separate `vocabulary.used.yaml` |
+| L4 | Units, compartment factor, stoichiometry scaling | compartment factor done; only identity unit conversion (low priority) |
+| L5 | Identity keys, merging, writer, report, manifest | done, except merging parameter values across models (not needed: one source model for now) |
 | L6 | Validation, reconstruction test, first real library | first library from BIOMD0000000427; EnsGen parser check waits for EnsGen |
 
 ## What a build writes
 
 | File | Content |
 | --- | --- |
-| `curated.ant` | The library EnsGen loads: `library.size` entries drawn (seeded) from the curated processes plus the templates. Every entry has a comment block explaining it, so people can read and edit the file. |
+| `curated.ant` | The library EnsGen loads: `library.size` entries drawn (seeded) from the curated processes plus the templates. Every entry has a comment block explaining it, so people can read and edit the file. The header lists the vocabulary entities the library uses and those it does not. |
 | `pool.ant` | Every candidate the library is drawn from. EnsGen does not load it. |
 | `report.json`, `report.html` | Reactions kept and excluded (with reason), unresolved names, and every curated process left out of the library with the drawn templates that can stand in for it, or none (a "gap"). |
 | `manifest.json` | Tool version, input and SBML hashes, output hashes, build date. |

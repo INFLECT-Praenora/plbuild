@@ -63,7 +63,8 @@ def build(inputs: Inputs) -> BuildResult:
     for r in results:
         hashes[f"sbml:{r.model_id}"] = _hash_file(r.sbml_path)
     paths = write_outputs(cfg.output_dir, results=results, pool=pool, drawn=drawn, gaps=gaps,
-                          size=cfg.library_size, seed=cfg.library_seed, time_unit=cfg.time_unit, input_hashes=hashes)
+                          size=cfg.library_size, seed=cfg.library_seed, time_unit=cfg.time_unit, input_hashes=hashes,
+                          vocabulary=inputs.vocabulary)
     # keep what the reconstruction test needs next to the outputs
     recon = {r.model_id: {"sbml": str(r.sbml_path), "species_ids": r.species_ids, "initial": r.initial_conc,
                           "volumes": r.volumes, "complete": not r.excluded}
