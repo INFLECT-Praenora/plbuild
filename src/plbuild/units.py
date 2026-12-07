@@ -109,6 +109,8 @@ def param_factor(param_unit: str, substance: str, volume: str, source_time: str,
         (a, b), *_ = np.linalg.lstsq(A, y, rcond=None)
         if not np.allclose(A @ np.array([a, b]), y, atol=1e-12):
             return None
+        # lstsq gives e.g. 1.0000000000000002; pint < 0.26 treats that as another dimension
+        a, b = (int(round(x)) if abs(x - round(x)) < 1e-9 else round(float(x), 9) for x in (a, b))
     try:
         m = float((1 * u).to(conc ** a * time ** b).magnitude)
     except pint.errors.PintError:
