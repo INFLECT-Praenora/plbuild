@@ -67,7 +67,8 @@ def build(inputs: Inputs) -> BuildResult:
                           vocabulary=inputs.vocabulary)
     # keep what the reconstruction test needs next to the outputs
     recon = {r.model_id: {"sbml": str(r.sbml_path), "species_ids": r.species_ids, "initial": r.initial_conc,
-                          "volumes": r.volumes, "complete": not r.excluded}
+                          "volumes": r.volumes, "factors": r.conc_factors, "time_factor": r.time_factor,
+                          "complete": not r.excluded}
              for r in results}
     (cfg.output_dir / "reconstruction.json").write_text(json.dumps(recon, indent=2) + "\n", encoding="utf-8")
     return BuildResult(results, pool, drawn, paths)
@@ -91,5 +92,6 @@ def validate(inputs: Inputs) -> list[Check]:
                                  "implemented yet)"]))
             continue
         checks.append(reconstruct(pool, model_id, Path(info["sbml"]), info["species_ids"], info["initial"],
-                                  info["volumes"], spans.get(model_id, 100.0)))
+                                  info["volumes"], spans.get(model_id, 100.0), factors=info.get("factors"),
+                                  kt=info.get("time_factor") or 1.0))
     return checks

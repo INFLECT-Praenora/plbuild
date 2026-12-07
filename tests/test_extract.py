@@ -2,7 +2,7 @@
 import pytest
 
 from plbuild.extract import extract_model
-from fixtures import make_inputs
+from fixtures import VOCAB, make_inputs
 
 
 def extract(tmp_path, model, **kw):
@@ -112,11 +112,125 @@ def test_units_missing_is_excluded(tmp_path):
     assert code_of(res) == "units"
 
 
-def test_non_identity_units_wait_for_L4(tmp_path):
-    res = extract(tmp_path, "compartment cell = 1; species A in cell = 1, B in cell\nJ1: A => B; k*A\nk = 1",
-                  overrides="BIOMD0000000001:\n  units: {substance: item, volume: litre, time: second}\n")
-    assert code_of(res) == "units"
-    assert "L4" in res.excluded[0].detail
+# ---------------------------------------------------------------- L4: units (spec section 8)
+
+AVOGADRO = 6.02214076e23
+IL6_VOCAB = VOCAB + "IL6: {class: molecule, unit: pg/mL, molar_mass: 20900}\nT: {class: cell, unit: cells/uL}\n"
+
+
+def rate(p, env):
+    """Evaluate a library rate law (L3 syntax) with species and parameter values."""
+    import libsbml
+    from plbuild import units
+    return units.evaluate(libsbml.parseL3Formula(p.expr), {**env, **{q.name: q.value for q in p.params}})
+
+
+def test_minutes_to_hours_by_substitution(tmp_path):
+    # k has no declared units: method 2 multiplies the expression by k_t = 60 and keeps k = 0.5
+    res = extract(tmp_path, "compartment cell = 1; species A in cell = 1, B in cell\nJ1: A => B; k*A\nk = 0.5",
+                  time_unit="hour")
+    p = only(res)
+    assert [q.value for q in p.params] == [0.5]
+    assert p.expr == "60 * k * A_cell"                 # constants folded (was 60 * (k * A_cell))
+    assert rate(p, {"A_cell": 2.0}) == pytest.approx(60 * 0.5 * 2.0, rel=1e-12)
+    assert [c["note"] for c in res.conversions] == ["compartment_divided", "scaled_expression"]
+
+
+def test_minutes_to_hours_by_parameter_conversion(tmp_path):
+    # k declares 1/minute: method 1 converts it to 30 per hour and leaves the expression alone
+    res = extract(tmp_path, "unit min_ = 60 second\nunit per_min = 1/min_\ncompartment cell = 1; species A in cell = 1, B in cell\n"
+                            "J1: A => B; k*A\nk = 0.5; k has per_min", time_unit="hour")
+    p = only(res)
+    assert p.expr == "k * A_cell"
+    assert p.params[0].value == pytest.approx(30.0, rel=1e-12)
+    assert (p.params[0].lower, p.params[0].upper) == pytest.approx((0.3, 3000.0))
+    assert res.conversions[-1]["note"] == "parameters_converted"
+
+
+def test_nanomolar_to_pg_per_ml_uses_molar_mass():
+    from plbuild import units
+    # 1 nmol/L x 20900 g/mol = 2.09e-5 g/L = 2.09e4 pg/mL
+    assert units.concentration_factor("nmole", "litre", "pg/mL", 20900) == pytest.approx(2.09e4, rel=1e-12)
+    # and back: 1 pg/mL of a 20900 g/mol protein in nM
+    assert units.concentration_factor("picogram", "millilitre", "nM", 20900) == pytest.approx(1 / 2.09e4, rel=1e-12)
+    with pytest.raises(Exception):
+        units.concentration_factor("nmole", "litre", "pg/mL")           # no molar mass: cannot convert
+
+
+MM_MODEL = """\
+unit nM = 1e-9 mole / litre
+unit nM_per_min = 1e-9 mole / (litre * 60 second)
+compartment cell = 1
+species IL6 in cell = 5, B in cell = 0
+J1: IL6 => B; Vm*IL6/(Km + IL6)
+Vm = 2; Km = 3
+"""
+MM_UNITS = "Vm has nM_per_min; Km has nM\n"
+
+
+def test_parameter_conversion_and_substitution_agree(tmp_path):
+    vocab = VOCAB.replace("B: {class: molecule, unit: item/litre}", "B: {class: molecule, unit: pg/mL, molar_mass: 20900}")
+    vocab += "IL6: {class: molecule, unit: pg/mL, molar_mass: 20900}\n"
+    kw = dict(vocab=vocab, time_unit="hour",
+              overrides="BIOMD0000000001:\n  units: {substance: nmole, volume: litre, time: minute}\n"
+                        "  species: {IL6: IL6, B: B}\n")
+    (tmp_path / "m1").mkdir()
+    (tmp_path / "m2").mkdir()
+    m1 = extract(tmp_path / "m1", MM_MODEL + MM_UNITS, **kw)
+    m2 = extract(tmp_path / "m2", MM_MODEL, **kw)
+    p1, p2 = only(m1), only(m2)
+    assert m1.conversions[-1]["note"] == "parameters_converted" and m2.conversions[-1]["note"] == "scaled_expression"
+    assert {q.name: q.value for q in p1.params} == pytest.approx({"Vm": 2 * 2.09e4 * 60, "Km": 3 * 2.09e4}, rel=1e-12)
+    assert p2.expr == "60 * Vm * IL6_cell / (Km + IL6_cell / 20900)"
+    for c in (1.0, 2.09e4, 7.3e5):
+        assert rate(p1, {"IL6_cell": c}) == pytest.approx(rate(p2, {"IL6_cell": c}), rel=1e-12)
+
+
+def test_cell_producing_cytokine_scales_stoichiometry(tmp_path):
+    # T cells (cells/uL) burst into 1000 IL6 molecules (pg/mL); the source counts both in item/litre
+    res = extract(tmp_path, "compartment cell = 1; species T in cell = 100, IL6 in cell = 0\n"
+                            "J1: T => 1000 IL6; k*T\nk = 0.1", vocab=IL6_VOCAB,
+                  overrides="BIOMD0000000001:\n  units: {substance: item, volume: litre, time: minute}\n"
+                            "  species: {T: T, IL6: IL6}\n")
+    p = only(res)
+    s_t = 1e-6                                       # 1 item/L = 1e-6 cells/uL
+    s_il6 = 20900 / AVOGADRO * 1e12 / 1e3            # 1 item/L -> g/L -> pg/mL
+    assert p.consumed == [("T_cell", 1.0)]
+    assert p.produced[0][0] == "IL6_cell" and p.produced[0][1] == pytest.approx(1000 * s_il6 / s_t, rel=1e-12)
+    assert "stoichiometry_scaled" in [c["note"] for c in res.conversions]
+    assert res.initial_conc["T_cell"] == pytest.approx(100 * s_t, rel=1e-12)
+
+
+def test_simplified_rate_law_with_a_function(tmp_path):
+    p = only(extract(tmp_path, "compartment cell = 1; species A in cell = 1, B in cell\nJ1: A => B; k*max(A, 1)\n"
+                               "k = 0.5", time_unit="hour"))
+    assert p.expr == "60 * k * max(1, A_cell)"
+    assert rate(p, {"A_cell": 2.0}) == pytest.approx(60 * 0.5 * 2.0, rel=1e-12)
+
+
+def test_wrong_simplification_is_not_used(tmp_path, monkeypatch):
+    import libsbml
+    from plbuild import units
+    monkeypatch.setattr(units, "simplify", lambda node, species=(): libsbml.parseL3Formula("61 * k * A"))
+    p = only(extract(tmp_path, "compartment cell = 1; species A in cell = 1, B in cell\nJ1: A => B; k*A\nk = 0.5",
+                     time_unit="hour"))
+    assert p.expr == "60 * (k * A_cell)"
+    assert rate(p, {"A_cell": 2.0}) == pytest.approx(60 * 0.5 * 2.0, rel=1e-12)
+
+
+def test_amount_species_in_a_large_compartment_is_converted(tmp_path):
+    res = extract(tmp_path, "compartment cell = 2; substanceOnly species A in cell = 4; species B in cell\n"
+                            "J1: A => B; k*A\nk = 0.5")
+    p = only(res)
+    assert rate(p, {"A_cell": 3.0}) == pytest.approx(0.5 * 3.0 * 2 / 2, rel=1e-12)   # k*amount / volume
+
+
+def test_unconvertible_units_are_excluded(tmp_path):
+    res = extract(tmp_path, "compartment cell = 1; species IL6 in cell = 1, B in cell\nJ1: IL6 => B; k*IL6\nk = 1",
+                  vocab=VOCAB + "IL6: {class: molecule, unit: pg/mL}\n",
+                  overrides="BIOMD0000000001:\n  units: {substance: item, volume: litre, time: minute}\n"
+                            "  species: {IL6: IL6}\n")
+    assert code_of(res) == "units" and "pg/mL" in res.excluded[0].detail
 
 
 def test_curator_excluded(tmp_path):

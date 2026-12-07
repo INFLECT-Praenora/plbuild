@@ -23,7 +23,8 @@ def sbml_from_antimony(text: str, path: Path) -> Path:
 
 
 def make_inputs(tmp_path: Path, model: str, *, overrides: str | None = None, compartments: str = "cell: {}",
-                default: str = "cell", vocab: str = VOCAB, extra_models: str = "", library: str = ""):
+                default: str = "cell", vocab: str = VOCAB, extra_models: str = "", library: str = "",
+                time_unit: str = "minute"):
     """One model, id BIOMD0000000001, in tmp_path. Returns (inputs, model entry)."""
     sbml_from_antimony(model, tmp_path / "m1.xml")
     if overrides is None:
@@ -35,7 +36,7 @@ def make_inputs(tmp_path: Path, model: str, *, overrides: str | None = None, com
         overrides: overrides.yaml
         output: out
         library:
-          time_unit: minute
+          time_unit: {time_unit}
         {library}
         compartments:
           {compartments}

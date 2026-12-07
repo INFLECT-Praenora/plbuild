@@ -18,9 +18,9 @@ changes as we learn what works.
 | L1 | Fetch and cache, `search` | dropped; models are read from a local `sbml:` file |
 | L2 | Reaction extraction and exclusion rules | done |
 | L3 | Vocabulary, overrides, species and compartment mapping | done; the entities used are listed in the `curated.ant` header instead of a separate `vocabulary.used.yaml` |
-| L4 | Units, compartment factor, stoichiometry scaling | compartment factor done; only identity unit conversion (low priority) |
+| L4 | Units, compartment factor, stoichiometry scaling | done (see Units below) |
 | L5 | Identity keys, merging, writer, report, manifest | done, except merging parameter values across models (not needed: one source model for now) |
-| L6 | Validation, reconstruction test, first real library | first library from BIOMD0000000427; EnsGen parser check waits for EnsGen |
+| L6 | Validation, reconstruction test, first real library | done for one source model: first library from BIOMD0000000427; reconstruction passes on it, on a two-compartment fixture and on a mixed-unit fixture, and fails when a parameter or a stoichiometry is off by a factor; `curated.ant` and `pool.ant` load in EnsGen's parser, non-integer stoichiometry included (checked by hand against the EnsGen DLL, not in CI) |
 
 ## What a build writes
 
@@ -40,6 +40,28 @@ like any other entry. EnsGen has none built in.
 Template parameters start at 1 and are bounded by `bounds.templates` in `plbuild.yaml` (default `[1.0e-6, 1.0e7]`);
 Hill coefficients are always bounded 1 to 4. Curated parameters are bounded by `bounds.factor` around their source
 value. The EnsGen spec's example range, 1e-3 to 1e3, is too narrow for models whose species are molecule counts.
+
+## Units
+
+Every curated process gives concentration per library time (`library.time_unit`) in its reference species' unit
+(first consumed, else first produced), with each species in its vocabulary `unit`. Source units come from the SBML
+unit definitions or, per model, from `units` in `overrides.yaml`; a model with neither has its reactions excluded
+with `units`. Conversion follows spec section 8:
+
+1. The compartment factor is removed, or the rate is divided by the compartment volume (`compartment_divided`).
+2. If every parameter declares units and every species in the rate law shares the reference species' unit factor,
+   the parameter values are converted and the rate law is left as written (`parameters_converted`); plbuild checks
+   numerically that this gives the same rate as method 2 and falls back to it otherwise. Otherwise each species X
+   becomes X/s_X and the rate is multiplied by k_t * s_ref (`scaled_expression`); parameter values stay as in the
+   source. The constants are then folded with sympy, so `6e-5 * (k1 * (T / 1e-6))` is written `60 * k1 * T`; the
+   folded form is used only if it gives the same rate as the unfolded one.
+3. Other species with a different unit get their stoichiometry multiplied by s_Y/s_ref (`stoichiometry_scaled`),
+   so coefficients can be non-integer.
+
+Amounts and masses convert through the entity's `molar_mass` (g/mol), e.g. nM to pg/mL. SBML's `item` is a count
+(mole / Avogadro's number), and a `cell` counts as one item. Species used as amounts (hasOnlySubstanceUnits) become
+concentration x volume. Bounds are computed after conversion, so curator bounds in `overrides.yaml` are in library
+units. The reconstruction test compares the original model, scaled into library units, with the rebuilt one.
 
 ## Install and test
 

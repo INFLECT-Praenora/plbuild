@@ -153,8 +153,12 @@ def _rebuild_antimony(entries: list[Entry], initial: dict[str, float], volumes: 
 
 def reconstruct(entries: list[Entry], model_id: str, sbml_path: Path, species_ids: dict[str, str],
                 initial: dict[str, float], volumes: dict[str, float], t_end: float, n_points: int = 1001,
-                rtol: float = 1e-6, floor: float = 1e-12) -> Check:
-    """Spec 12, reconstruction: pass if every species agrees within rtol relative plus floor x the species maximum."""
+                rtol: float = 1e-6, floor: float = 1e-12, factors: dict[str, float] | None = None,
+                kt: float = 1.0) -> Check:
+    """Spec 12, reconstruction: pass if every species agrees within rtol relative plus floor x the species maximum.
+
+    The original runs in source units over 0..t_end; the rebuilt model runs in library units over 0..t_end/kt, and
+    each original species is multiplied by its factor s_X (library id -> s_X in `factors`) before comparing."""
     mine = [e for e in entries if any(m == model_id for m, _ in e.sources)]
     original = roadrunner.RoadRunner(str(sbml_path))
     if antimony.loadAntimonyString(_rebuild_antimony(mine, initial, volumes)) < 0:
@@ -169,17 +173,18 @@ def reconstruct(entries: list[Entry], model_id: str, sbml_path: Path, species_id
     original.timeCourseSelections = ["time"] + [f"[{s}]" for s in src_ids]
     rebuilt.timeCourseSelections = ["time"] + [f"[{species_ids[s]}]" for s in src_ids]
     a = np.array(original.simulate(0, t_end, n_points))
-    b = np.array(rebuilt.simulate(0, t_end, n_points))
+    b = np.array(rebuilt.simulate(0, t_end / kt, n_points))
     for j, s in enumerate(src_ids, start=1):
-        ya, yb = a[:, j], b[:, j]
+        ya, yb = a[:, j] * (factors or {}).get(species_ids[s], 1.0), b[:, j]
         tol = rtol * np.abs(ya) + floor * np.max(np.abs(ya))
         bad = np.nonzero(np.abs(ya - yb) > tol)[0]
         if bad.size:
             i = bad[0]
             return Check(f"reconstruction {model_id}", False,
-                         [f"{s} differs first at t = {a[i, 0]:g}: original {ya[i]:.10g}, rebuilt {yb[i]:.10g}"])
+                         [f"{s} differs first at t = {b[i, 0]:g} (library time): original {ya[i]:.10g}, "
+                          f"rebuilt {yb[i]:.10g} (library units)"])
     missing = sorted(set(species_ids) - set(src_ids))
-    msg = [f"{len(src_ids)} species agree over 0..{t_end:g}"]
+    msg = [f"{len(src_ids)} species agree over 0..{t_end / kt:g} (library time)"]
     if missing:
         msg.append(f"not in the rebuilt model (used by no kept reaction): {', '.join(missing)}")
     return Check(f"reconstruction {model_id}", True, msg)

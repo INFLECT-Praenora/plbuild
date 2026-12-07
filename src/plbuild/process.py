@@ -34,7 +34,8 @@ class Process:
 def _term(species: str, stoich: float) -> str:
     if stoich == 1:
         return species
-    s = f"{stoich:g}"
+    x = float(stoich)
+    s = f"{x:g}" if x.is_integer() and abs(x) < 1e15 else repr(x).replace("e+", "e")   # exact; no '+' in a term
     return f"{s} {species}"
 
 

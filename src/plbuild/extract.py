@@ -6,6 +6,7 @@ with one of the reason codes of spec section 5.
 from __future__ import annotations
 
 import math
+import random
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,7 +50,11 @@ class ModelResult:
     unresolved: list[dict] = field(default_factory=list)       # species and compartments that did not map
     conversions: list[dict] = field(default_factory=list)      # notes such as compartment_divided
     species_ids: dict[str, str] = field(default_factory=dict)  # SBML species id -> library species id
-    # for the reconstruction test (values in source units)
+    # unit factors (spec section 8): library species id -> s_X (None if it cannot be converted), and k_t
+    conc_factors: dict[str, float | None] = field(default_factory=dict)
+    unit_errors: dict[str, str] = field(default_factory=dict)
+    time_factor: float | None = None
+    # for the reconstruction test: initial values in library units, volumes in source units
     initial_conc: dict[str, float] = field(default_factory=dict)
     volumes: dict[str, float] = field(default_factory=dict)    # library compartment -> source volume
     source_params: dict[str, dict[str, float]] = field(default_factory=dict)  # pid -> {param: value}
@@ -131,6 +136,12 @@ def extract_model(entry: ModelEntry, sbml_path: Path, inputs: Inputs) -> ModelRe
             res.unresolved.append({"kind": "compartment", "id": c.getId(), "name": c.getName(), "reason": how})
         else:
             res.volumes[name] = c.getSize() if c.isSetSize() else 1.0
+    src_units, missing = units.source_units(model, ov.units if ov else {})
+    if not missing:
+        try:
+            res.time_factor = units.time_factor(src_units["time"], cfg.time_unit)
+        except (pint.errors.PintError, AttributeError) as e:
+            res.unit_errors["time"] = str(e)
     ent_map: dict[str, str | None] = {}
     for sp in model.getListOfSpecies():
         ent, how = mapper.species(sp, ov)
@@ -142,10 +153,15 @@ def extract_model(entry: ModelEntry, sbml_path: Path, inputs: Inputs) -> ModelRe
         elif comp is not None:
             lib_id = f"{ent}_{comp}"
             res.species_ids[sp.getId()] = lib_id
-            res.initial_conc[lib_id] = _initial_conc(sp, model)
-
-    # --- units
-    src_units, missing = units.source_units(model, ov.units if ov else {})
+            s = None
+            if not missing:
+                e = inputs.vocabulary[ent]
+                try:
+                    s = units.concentration_factor(src_units["substance"], src_units["volume"], e.unit, e.molar_mass)
+                except (pint.errors.PintError, AttributeError) as err:
+                    res.unit_errors[lib_id] = str(err)
+            res.conc_factors[lib_id] = s
+            res.initial_conc[lib_id] = _initial_conc(sp, model) * (s if s is not None else 1.0)
 
     for rxn in model.getListOfReactions():
         try:
@@ -168,6 +184,7 @@ def _reaction(rxn, model, ov, cfg, res, ent_map, comp_map, assign, dynamic, src_
 
     # local parameters keep their own names unless they clash with a global symbol
     local: dict[str, float] = {}
+    local_units: dict[str, str | None] = {}
     lp_list = kl.getListOfLocalParameters() if model.getLevel() >= 3 else kl.getListOfParameters()
     rename: dict[str, str] = {}
     for lp in lp_list:
@@ -175,6 +192,7 @@ def _reaction(rxn, model, ov, cfg, res, ent_map, comp_map, assign, dynamic, src_
         if model.getElementBySId(name) is not None:
             rename[name] = f"{rid}_{name}"
         local[rename.get(name, name)] = lp.getValue()
+        local_units[rename.get(name, name)] = units.unit_text(model, lp.getUnits()) if lp.isSetUnits() else None
     if rename:
         _rename(ast, rename)
 
@@ -230,40 +248,37 @@ def _reaction(rxn, model, ov, cfg, res, ent_map, comp_map, assign, dynamic, src_
             net[sp.getId()] = net.get(sp.getId(), 0.0) + sign * ref.getStoichiometry()
             if sp.getId() not in order:
                 order.append(sp.getId())
-    consumed = [(lib(s), -net[s]) for s in order if net[s] < 0]
-    produced = [(lib(s), net[s]) for s in order if net[s] > 0]
+    for s in order:
+        lib(s)
     moving = {s for s in order if net[s] != 0}
     infl_src: list[str] = []
     for s in [*(m.getSpecies() for m in rxn.getListOfModifiers()), *fixed, *order, *names]:
         if model.getSpecies(s) is not None and s not in moving and s not in infl_src:
             infl_src.append(s)
     influencing = [lib(s) for s in infl_src]
-    if not consumed and not produced:
+    if not moving:
         raise _Excluded("stoichiometry", "the reaction changes no species")
 
-    # species-valued names in the rate law must use amounts only when volume is 1
-    for s in names:
-        sp = model.getSpecies(s)
-        if sp is not None and sp.getHasOnlySubstanceUnits():
-            vol = model.getCompartment(sp.getCompartment()).getSize()
-            if vol != 1:
-                raise _Excluded("units", f"'{s}' is an amount (hasOnlySubstanceUnits) in a compartment of volume "
-                                         f"{vol}; converting this arrives in L4")
-
-    # units: only identity conversion for now
+    # units (spec section 8): s_X for every species the reaction touches, k_t for time
     if missing:
         raise _Excluded("units", f"model declares no {', '.join(missing)} units and overrides.yaml gives none")
+    if res.time_factor is None:
+        raise _Excluded("units", f"cannot convert the time unit: {res.unit_errors.get('time')}")
+    kt = res.time_factor
+    expr_species = [n for n in names if model.getSpecies(n) is not None]
+    s: dict[str, float] = {}
+    for sid in [*order, *expr_species]:
+        f = res.conc_factors.get(lib(sid))
+        if f is None:
+            raise _Excluded("units", f"cannot convert the units of '{sid}' to "
+                                     f"{inputs.vocabulary[ent_map[sid]].unit}: {res.unit_errors.get(lib(sid))}")
+        s[sid] = f
+    # species used as amounts (hasOnlySubstanceUnits) in the rate law: amount = concentration x volume
+    amount = {sid: model.getCompartment(model.getSpecies(sid).getCompartment()).getSize() for sid in expr_species
+              if model.getSpecies(sid).getHasOnlySubstanceUnits()}
     # reference species: first consumed, else first produced (EnsGen rate convention)
-    ref_sid = next((s for s in order if net[s] < 0), None) or next(s for s in order if net[s] > 0)
-    try:
-        kt = units.time_factor(src_units["time"], cfg.time_unit)
-        factors = {s: units.concentration_factor(src_units["substance"], src_units["volume"],
-                                                 inputs.vocabulary[ent_map[s]].unit) for s in moving}
-    except (pint.errors.PintError, pint.errors.DimensionalityError, AttributeError) as e:
-        raise _Excluded("units", f"cannot convert units: {e}")
-    if not math.isclose(kt, 1.0) or any(not math.isclose(f, 1.0) for f in factors.values()):
-        raise _Excluded("units", f"needs conversion (time factor {kt:g}, concentration factors "
-                                 f"{ {s: round(f, 6) for s, f in factors.items()} }); conversion arrives in L4")
+    ref_sid = next((x for x in order if net[x] < 0), None) or next(x for x in order if net[x] > 0)
+    s_ref = s[ref_sid]
 
     # compartment factor (spec section 8, step 1)
     ref_comp_src = model.getSpecies(ref_sid).getCompartment()
@@ -280,19 +295,49 @@ def _reaction(rxn, model, ov, cfg, res, ent_map, comp_map, assign, dynamic, src_
     for c in other_comps:
         ast.replaceArgument(c, libsbml.parseL3Formula(repr(model.getCompartment(c).getSize())))
 
-    # parameters
-    params: list[Param] = []
+    # parameters: source values and declared units
+    pvals: dict[str, float] = {}
+    punits: dict[str, str | None] = {}
     for n in _names(ast):
         if model.getSpecies(n) is not None:
             continue
         if n in local:
-            value = local[n]
+            pvals[n], punits[n] = local[n], local_units[n]
         else:
             g = model.getParameter(n)
             if g is None:
                 raise _Excluded("unsupported_function", f"unknown symbol '{n}' in rate law")
-            value = g.getValue()
-        params.append(_bounds(rid, n, value, ov, cfg.bounds_factor))
+            pvals[n] = g.getValue()
+            punits[n] = units.unit_text(model, g.getUnits()) if g.isSetUnits() else None
+
+    # unit conversion (spec section 8, step 2): method 1 (parameter values) if it applies, else method 2
+    scaled = not math.isclose(kt, 1.0) or any(not math.isclose(f, 1.0) for f in s.values()) or \
+        any(v != 1 for v in amount.values())
+    if scaled:
+        sub_ast = _substitute(ast, s, amount, kt * s_ref)
+        pfac = _method1(ast, sub_ast, pvals, punits, s, s_ref, amount, kt, src_units)
+        if pfac is not None:
+            pvals = {n: v * pfac[n] for n, v in pvals.items()}
+            res.conversions.append({"reaction": rid, "note": "parameters_converted", "detail": ", ".join(
+                f"{n} x {pfac[n]:.6g}" for n in sorted(pfac) if not math.isclose(pfac[n], 1.0)) or "no change"})
+        else:
+            ast = sub_ast
+            simple = units.simplify(sub_ast, set(s))
+            if simple is not None and _same_rate(sub_ast, pvals, simple, pvals, s):
+                ast = simple
+            res.conversions.append({"reaction": rid, "note": "scaled_expression",
+                                    "detail": f"species X -> X/s_X, rate x k_t*s_ref = {kt * s_ref:.6g}"})
+    params = [_bounds(rid, n, v, ov, cfg.bounds_factor) for n, v in pvals.items()]
+
+    # species with different units in one reaction (spec section 8, step 3)
+    def coef(x: str) -> float:
+        n = abs(net[x])
+        return n if math.isclose(s[x], s_ref) else n * s[x] / s_ref
+    consumed = [(lib(x), coef(x)) for x in order if net[x] < 0]
+    produced = [(lib(x), coef(x)) for x in order if net[x] > 0]
+    stoich_notes = [f"{x}: x {s[x] / s_ref:.6g}" for x in order if net[x] != 0 and not math.isclose(s[x], s_ref)]
+    if stoich_notes:
+        res.conversions.append({"reaction": rid, "note": "stoichiometry_scaled", "detail": ", ".join(stoich_notes)})
 
     _rename(ast, {s: res.species_ids[s] for s in _names(ast) if model.getSpecies(s) is not None})
     expr = libsbml.formulaToL3String(ast)
@@ -307,6 +352,63 @@ def _reaction(rxn, model, ov, cfg, res, ent_map, comp_map, assign, dynamic, src_
         sources=[(res.model_id, rid)], original_rate=original,
     )
     return p
+
+
+def _substitute(ast: libsbml.ASTNode, s: dict[str, float], amount: dict[str, float], factor: float) -> libsbml.ASTNode:
+    """Method 2: X -> X/s_X (X*V/s_X for a species used as an amount), whole expression times factor = k_t*s_ref."""
+    a = ast.deepCopy()
+    subs = {}
+    for sid in sorted(_names(a)):
+        if sid not in s:
+            continue
+        v = amount.get(sid, 1.0)
+        if math.isclose(s[sid], 1.0) and v == 1:
+            continue
+        subs[sid] = f"{sid}*{v!r}/{s[sid]!r}" if v != 1 else f"{sid}/{s[sid]!r}"
+    tmp = {sid: f"__plbsub_{sid}" for sid in subs}
+    _rename(a, tmp)
+    for sid, text in subs.items():
+        a.replaceArgument(tmp[sid], libsbml.parseL3Formula(text))
+    if not math.isclose(factor, 1.0):
+        a = libsbml.parseL3Formula(f"{factor!r}*({libsbml.formulaToL3String(a)})")
+    return a
+
+
+def _method1(ast, sub_ast, pvals, punits, s, s_ref, amount, kt, src_units) -> dict[str, float] | None:
+    """Method 1: parameter factors, if every parameter declares units, every species in the rate law shares the
+    reference species' factor, and the converted rate law agrees numerically with method 2. Else None."""
+    if amount and any(v != 1 for v in amount.values()):
+        return None
+    if any(not math.isclose(s[x], s_ref) for x in _names(ast) if x in s):
+        return None
+    if any(punits[n] is None for n in pvals):
+        return None
+    pfac = {}
+    for n in pvals:
+        f = units.param_factor(punits[n], src_units["substance"], src_units["volume"], src_units["time"], s_ref, kt)
+        if f is None:
+            return None
+        pfac[n] = f
+    if not _same_rate(ast, {n: v * pfac[n] for n, v in pvals.items()}, sub_ast, pvals, s):
+        return None
+    return pfac
+
+
+def _same_rate(a: libsbml.ASTNode, pa: dict[str, float], b: libsbml.ASTNode, pb: dict[str, float],
+               s: dict[str, float]) -> bool:
+    """True if two rate laws (with their parameter values) agree within 1e-9 relative at five fixed random states,
+    each species X at s_X x 10^u for u uniform in [-1, 1] (library units, around 1 source unit)."""
+    rng = random.Random(0)
+    species = sorted({x for x in [*_names(a), *_names(b)] if x in s})
+    try:
+        for _ in range(5):
+            env = {x: s[x] * 10 ** rng.uniform(-1, 1) for x in species}
+            r1, r2 = units.evaluate(a, {**env, **pa}), units.evaluate(b, {**env, **pb})
+            if not math.isclose(r1, r2, rel_tol=1e-9, abs_tol=1e-300):
+                return False
+    except (ValueError, ZeroDivisionError, OverflowError, KeyError):
+        return False
+    return True
 
 
 def _remove_factor(ast: libsbml.ASTNode, name: str) -> bool:
