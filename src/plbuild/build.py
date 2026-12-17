@@ -9,6 +9,7 @@ from pathlib import Path
 from .config import Inputs
 from .extract import ModelResult, extract_model
 from .identity import assign_ids
+from .merge import merge
 from .process import Process
 from .select import draw, find_gaps
 from .templates import templates
@@ -43,19 +44,16 @@ def _sbml_path(entry) -> Path:
 def build(inputs: Inputs) -> BuildResult:
     cfg = inputs.config
     results = [extract_model(e, _sbml_path(e), inputs) for e in cfg.models]
-    curated: dict[str, Process] = {}
     for r in results:
         assign_ids(r.processes)
-        for p in r.processes:
-            if p.pid in curated:   # same process in two models: keep the first entry, list every source (L5 merges values)
-                curated[p.pid].sources.extend(p.sources)
-                p.pid = curated[p.pid].pid
-            else:
-                curated[p.pid] = p
+    # same process in several models (or twice in one): one entry, values merged (spec sections 9 and 10)
+    curated, source_values, merged_count = merge([p for r in results for p in r.processes], cfg.bounds_factor)
+    for r in results:
+        r.merged = merged_count.get(r.model_id, 0)
     tmpl = templates(cfg.template_bounds)
-    pool = list(curated.values()) + tmpl
+    pool = curated + tmpl
     drawn = draw(pool, cfg.library_size, cfg.library_seed)
-    gaps = find_gaps(list(curated.values()), drawn, tmpl)
+    gaps = find_gaps(curated, drawn, tmpl)
 
     hashes = {"plbuild.yaml": _hash_file(cfg.path), "vocabulary.yaml": _hash_file(cfg.vocabulary_path)}
     if cfg.overrides_path:
@@ -65,10 +63,16 @@ def build(inputs: Inputs) -> BuildResult:
     paths = write_outputs(cfg.output_dir, results=results, pool=pool, drawn=drawn, gaps=gaps,
                           size=cfg.library_size, seed=cfg.library_seed, time_unit=cfg.time_unit, input_hashes=hashes,
                           vocabulary=inputs.vocabulary)
-    # keep what the reconstruction test needs next to the outputs
+    # keep what the reconstruction test needs next to the outputs. Per reaction, only the source values that differ
+    # from the entry's (merged ones) are recorded, so the test still reads every other value from pool.ant.
+    written = {p.pid: {q.name: q.value for q in p.params} for p in curated}
     recon = {r.model_id: {"sbml": str(r.sbml_path), "species_ids": r.species_ids, "initial": r.initial_conc,
                           "volumes": r.volumes, "factors": r.conc_factors, "time_factor": r.time_factor,
-                          "complete": not r.excluded}
+                          "complete": not r.excluded,
+                          # each kept reaction: its entry and its own parameter values (not the merged ones)
+                          "reactions": [{"reaction": s.reaction, "process": s.pid,
+                                         "params": {n: v for n, v in s.params.items() if written[s.pid].get(n) != v}}
+                                        for s in source_values if s.model_id == r.model_id]}
              for r in results}
     (cfg.output_dir / "reconstruction.json").write_text(json.dumps(recon, indent=2) + "\n", encoding="utf-8")
     return BuildResult(results, pool, drawn, paths)
@@ -93,5 +97,5 @@ def validate(inputs: Inputs) -> list[Check]:
             continue
         checks.append(reconstruct(pool, model_id, Path(info["sbml"]), info["species_ids"], info["initial"],
                                   info["volumes"], spans.get(model_id, 100.0), factors=info.get("factors"),
-                                  kt=info.get("time_factor") or 1.0))
+                                  kt=info.get("time_factor") or 1.0, reactions=info.get("reactions")))
     return checks

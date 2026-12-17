@@ -57,7 +57,7 @@ class ModelResult:
     # for the reconstruction test: initial values in library units, volumes in source units
     initial_conc: dict[str, float] = field(default_factory=dict)
     volumes: dict[str, float] = field(default_factory=dict)    # library compartment -> source volume
-    source_params: dict[str, dict[str, float]] = field(default_factory=dict)  # pid -> {param: value}
+    merged: int = 0                                              # processes merged into an earlier source's entry
 
 
 class _Excluded(Exception):

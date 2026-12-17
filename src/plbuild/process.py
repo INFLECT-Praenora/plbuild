@@ -29,6 +29,7 @@ class Process:
     original_rate: str = ""                   # the SBML kinetic law, for the comment
     notes: list[str] = field(default_factory=list)               # extra comment lines
     key: tuple = ()                           # identity key (identity.py)
+    param_order: list[str] = field(default_factory=list)          # parameter names in canonical position order
 
 
 def _term(species: str, stoich: float) -> str:

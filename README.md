@@ -19,7 +19,7 @@ changes as we learn what works.
 | L2 | Reaction extraction and exclusion rules | done |
 | L3 | Vocabulary, overrides, species and compartment mapping | done; the entities used are listed in the `curated.ant` header instead of a separate `vocabulary.used.yaml` |
 | L4 | Units, compartment factor, stoichiometry scaling | done (see Units below) |
-| L5 | Identity keys, merging, writer, report, manifest | done, except merging parameter values across models (not needed: one source model for now) |
+| L5 | Identity keys, merging, writer, report, manifest | done (merging across models added 2026-12-16; see Merging below) |
 | L6 | Validation, reconstruction test, first real library | done for one source model: first library from BIOMD0000000427; reconstruction passes on it, on a two-compartment fixture and on a mixed-unit fixture, and fails when a parameter or a stoichiometry is off by a factor; `curated.ant` and `pool.ant` load in EnsGen's parser, non-integer stoichiometry included (checked by hand against the EnsGen DLL, not in CI) |
 
 ## What a build writes
@@ -40,6 +40,23 @@ like any other entry. EnsGen has none built in.
 Template parameters start at 1 and are bounded by `bounds.templates` in `plbuild.yaml` (default `[1.0e-6, 1.0e7]`);
 Hill coefficients are always bounded 1 to 4. Curated parameters are bounded by `bounds.factor` around their source
 value. The EnsGen spec's example range, 1e-3 to 1e3, is too narrow for models whose species are molecule counts.
+
+## Merging
+
+Processes with the same identity key (spec section 10: species with roles and stoichiometry, plus the rate-law form
+with parameter names abstracted) become one entry, whether they come from two models or twice from one. The entry
+keeps the expression and parameter names of the first source in list order and has a `// @source` line for every
+source. Parameters correspond by position in the canonical form, so `kd*B` and `kdeg*B` merge `kd` with `kdeg`. Each
+takes the geometric mean of the source values, with bounds `value / bounds.factor` to `value x bounds.factor`
+widened to cover every source value / and x 10 (spec section 9). Choices the spec leaves open: a Hill coefficient keeps
+the Hill rule ([1, 4] widened to include every source value), and curator bounds from `overrides.yaml` are kept and
+only widened as far as the source values need.
+
+The reconstruction test rebuilds each source model with its own values, not the merged ones (spec section 12):
+`reconstruction.json` lists each model's reactions with their entry and those of their own parameter values that
+differ from the entry's, so a reaction merged with another in the same model still counts twice. Every other value
+is read from `pool.ant`, so a wrong value there still fails the test. `report.json` and `report.html` count, per model,
+the reactions merged into an entry an earlier source had started (`merged`).
 
 ## Units
 
