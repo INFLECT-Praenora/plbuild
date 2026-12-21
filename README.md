@@ -50,7 +50,8 @@ source. Parameters correspond by position in the canonical form, so `kd*B` and `
 takes the geometric mean of the source values, with bounds `value / bounds.factor` to `value x bounds.factor`
 widened to cover every source value / and x 10 (spec section 9). Choices the spec leaves open: a Hill coefficient keeps
 the Hill rule ([1, 4] widened to include every source value), and curator bounds from `overrides.yaml` are kept and
-only widened as far as the source values need.
+only widened as far as the source values need; and a
+source value of 0 or less, which only curator bounds allow, is left out of the mean and the bounds.
 
 The reconstruction test rebuilds each source model with its own values, not the merged ones (spec section 12):
 `reconstruction.json` lists each model's reactions with their entry and those of their own parameter values that

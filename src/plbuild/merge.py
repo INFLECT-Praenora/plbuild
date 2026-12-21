@@ -63,12 +63,17 @@ def merge(groups_in_order: list[Process], factor: float) -> tuple[list[Process],
         params = [_merge_param(q, [vals[q.name] for vals in renamed if q.name in vals], factor) for q in base.params]
         srcs = [s for p in group for s in p.sources]
         notes = list(base.notes) + [f"Merged from {len(srcs)} source reactions: parameter values are geometric means "
-                                    f"of the source values; bounds cover each source value / and x {MERGE_WIDEN:g}."]
+                                    f"of the positive source values; bounds cover each of them / and x {MERGE_WIDEN:g}."]
         out.append(replace(base, params=params, sources=srcs, notes=notes))
     return out, sources, merged_count
 
 
 def _merge_param(q: Param, values: list[float], factor: float) -> Param:
+    # A value of 0 or less (possible only with curator bounds) has no logarithm: the mean and the widening use the
+    # positive values, and if there are none the entry keeps the first source's value and bounds.
+    values = [v for v in values if v > 0]
+    if not values:
+        return q
     value = math.exp(sum(math.log(v) for v in values) / len(values))
     if q.meaning == "Hill coefficient":
         return Param(q.name, value, min([1.0] + values), max([4.0] + values), q.meaning)

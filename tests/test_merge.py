@@ -5,6 +5,7 @@ import json
 import math
 from textwrap import dedent
 
+import pytest
 from fixtures import make_inputs, sbml_from_antimony
 
 from plbuild.build import build, validate
@@ -134,3 +135,19 @@ def test_report_counts_merged(tmp_path):
     rep = json.loads((tmp_path / "out" / "report.json").read_text(encoding="utf-8"))
     assert rep["totals"]["merged"] == 1 and rep["totals"]["kept"] == 4
     assert {m["id"]: m["merged"] for m in rep["models"]} == {"BIOMD0000000001": 0, "BIOMD0000000002": 1}
+
+
+@pytest.mark.parametrize("kd, expected", [("0.2", 0.2), ("0", 0.0)])
+def test_zero_source_value_is_left_out_of_the_mean(tmp_path, kd, expected):
+    # zero is accepted only with curator bounds (section 9); it has no logarithm
+    sbml_from_antimony(M2.replace("kdeg = 0.8", "kdeg = 0"), tmp_path / "m2.xml")
+    overrides = (f"BIOMD0000000001:\n{UNITS}  bounds: {{kd: [0.01, 1]}}\n"
+                 f"BIOMD0000000002:\n{UNITS}  bounds: {{kdeg: [0.01, 1]}}\n")
+    inputs, _ = make_inputs(tmp_path, M1.replace("kd = 0.2", f"kd = {kd}"), overrides=overrides,
+                            extra_models=_entry(2))
+    build(inputs)
+    deg = _by_source(read_library(tmp_path / "out" / "pool.ant"), "BIOMD0000000001:J2")[0]
+    assert math.isclose(deg.params["kd"], expected)
+    checks = {c.name: c for c in validate(inputs)}
+    for m in ("BIOMD0000000001", "BIOMD0000000002"):
+        assert checks[f"reconstruction {m}"].ok, checks[f"reconstruction {m}"].messages
