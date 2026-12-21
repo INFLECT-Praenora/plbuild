@@ -178,7 +178,9 @@ def reconstruct(entries: list[Entry], model_id: str, sbml_path: Path, species_id
     rebuilt = roadrunner.RoadRunner(antimony.getSBMLString("rebuilt"))
     for rr in (original, rebuilt):
         rr.integrator.relative_tolerance = 1e-12
-        rr.integrator.absolute_tolerance = 1e-12
+        # tighter than the comparison needs: at 1e-12 the solver's own error on BIOMD0000000427 was 3e-7 to 1.1e-6,
+        # depending on platform and on the order of the reactions, right at rtol; at 1e-14 it is about 1e-8
+        rr.integrator.absolute_tolerance = 1e-14
         rr.integrator.maximum_num_steps = 100000
     src_ids = [s for s in species_ids if species_ids[s] in rebuilt.model.getFloatingSpeciesIds()
                + rebuilt.model.getBoundarySpeciesIds()]
