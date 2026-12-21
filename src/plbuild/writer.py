@@ -133,8 +133,8 @@ def _report(results, pool, drawn, gaps, size, seed) -> dict:
     for r in results:
         models.append({
             "id": r.model_id, "name": r.name,
-            "reactions_found": r.n_reactions, "kept": len(r.processes), "excluded": len(r.excluded),
-            "in_library": sum(p.pid in drawn_ids for p in r.processes),
+            "reactions_found": r.n_reactions, "kept": len(r.processes), "merged": r.merged,
+            "excluded": len(r.excluded), "in_library": sum(p.pid in drawn_ids for p in r.processes),
             "excluded_reactions": [{"reaction": e.reaction, "code": e.code, "detail": e.detail} for e in r.excluded],
             "unresolved": r.unresolved,
             "conversions": r.conversions,
@@ -142,7 +142,8 @@ def _report(results, pool, drawn, gaps, size, seed) -> dict:
     models.sort(key=lambda m: -m["excluded"])
     return {
         "totals": {"models": len(results), "reactions_found": sum(m["reactions_found"] for m in models),
-                   "kept": sum(m["kept"] for m in models), "excluded": sum(m["excluded"] for m in models),
+                   "kept": sum(m["kept"] for m in models), "merged": sum(m["merged"] for m in models),
+                   "excluded": sum(m["excluded"] for m in models),
                    "pool": len(pool), "in_library": len(drawn),
                    "dropped_curated": len(gaps), "gaps": sum(g.replaced_by is None for g in gaps)},
         "selection": {
@@ -176,8 +177,8 @@ def _report_html(rep: dict) -> str:
              _table(["id", "kind", "title"], [[e["id"], e["kind"], e["title"]] for e in rep["selection"]["library"]])]
     for m in rep["models"]:
         parts.append(f"<h2>{html.escape(m['id'])}: {html.escape(m['name'])}</h2>")
-        parts.append(_table(["found", "kept", "excluded", "in library"],
-                            [[m["reactions_found"], m["kept"], m["excluded"], m["in_library"]]]))
+        parts.append(_table(["found", "kept", "merged", "excluded", "in library"],
+                            [[m["reactions_found"], m["kept"], m["merged"], m["excluded"], m["in_library"]]]))
         if m["excluded_reactions"]:
             parts.append(_table(["reaction", "reason", "detail"],
                                 [[e["reaction"], e["code"], e["detail"]] for e in m["excluded_reactions"]]))

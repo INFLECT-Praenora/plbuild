@@ -12,7 +12,7 @@ The EnsGen parser check (`ensgen_harness --check-library`) is added when EnsGen 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import antimony
@@ -154,19 +154,33 @@ def _rebuild_antimony(entries: list[Entry], initial: dict[str, float], volumes: 
 def reconstruct(entries: list[Entry], model_id: str, sbml_path: Path, species_ids: dict[str, str],
                 initial: dict[str, float], volumes: dict[str, float], t_end: float, n_points: int = 1001,
                 rtol: float = 1e-6, floor: float = 1e-12, factors: dict[str, float] | None = None,
-                kt: float = 1.0) -> Check:
+                kt: float = 1.0, reactions: list[dict] | None = None) -> Check:
     """Spec 12, reconstruction: pass if every species agrees within rtol relative plus floor x the species maximum.
 
     The original runs in source units over 0..t_end; the rebuilt model runs in library units over 0..t_end/kt, and
-    each original species is multiplied by its factor s_X (library id -> s_X in `factors`) before comparing."""
-    mine = [e for e in entries if any(m == model_id for m, _ in e.sources)]
+    each original species is multiplied by its factor s_X (library id -> s_X in `factors`) before comparing.
+
+    `reactions` (from reconstruction.json) lists the model's kept reactions with their entry id and those of their own
+    parameter values that differ from the entry's, so merged entries are rebuilt with this model's values (spec
+    section 12, step 2) and a reaction merged with another of the same model still counts twice. Without it, every
+    entry naming the model is used once as written."""
+    if reactions is None:
+        mine = [e for e in entries if any(m == model_id for m, _ in e.sources)]
+    else:
+        by_id = {e.pid: e for e in entries}
+        missing = sorted({r["process"] for r in reactions} - by_id.keys())
+        if missing:
+            return Check(f"reconstruction {model_id}", False, [f"entries not in the pool: {', '.join(missing)}"])
+        mine = [replace(by_id[r["process"]], params={**by_id[r["process"]].params, **r["params"]}) for r in reactions]
     original = roadrunner.RoadRunner(str(sbml_path))
     if antimony.loadAntimonyString(_rebuild_antimony(mine, initial, volumes)) < 0:
         return Check(f"reconstruction {model_id}", False, [antimony.getLastError().strip()])
     rebuilt = roadrunner.RoadRunner(antimony.getSBMLString("rebuilt"))
     for rr in (original, rebuilt):
         rr.integrator.relative_tolerance = 1e-12
-        rr.integrator.absolute_tolerance = 1e-12
+        # tighter than the comparison needs: at 1e-12 the solver's own error on BIOMD0000000427 was 3e-7 to 1.1e-6,
+        # depending on platform and on the order of the reactions, right at rtol; at 1e-14 it is about 1e-8
+        rr.integrator.absolute_tolerance = 1e-14
         rr.integrator.maximum_num_steps = 100000
     src_ids = [s for s in species_ids if species_ids[s] in rebuilt.model.getFloatingSpeciesIds()
                + rebuilt.model.getBoundarySpeciesIds()]

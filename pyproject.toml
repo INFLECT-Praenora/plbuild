@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "plbuild"
-version = "0.0.1"
+version = "0.1.0"
 description = "Builds the EnsGen process library from BioModels SBML models"
 readme = "README.md"
 license = "MIT"

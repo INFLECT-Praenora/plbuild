@@ -46,31 +46,48 @@ def role_tokens(consumed: list[str], produced: list[str], influencing: list[str]
 
 def canonical_form(expr: sympy.Expr, tokens: dict[str, sympy.Symbol], params: list[str]) -> str:
     """The expression with species as role tokens and parameters as positional tokens; invariant to parameter names."""
+    return _canonical(expr, tokens, params)[0]
+
+
+def _canonical(expr: sympy.Expr, tokens: dict[str, sympy.Symbol], params: list[str]) -> tuple[str, list[str]]:
+    """The canonical form, and the parameters in token order (p0, p1, ...; parameters the form does not use last,
+    in their given order). Two processes with the same form have their parameters in corresponding positions."""
     e = expr.subs({sympy.Symbol(s): t for s, t in tokens.items()}, simultaneous=True)
     e = _normal(e)
     syms = [sympy.Symbol(p) for p in params if sympy.Symbol(p) in e.free_symbols]
+    unused = [p for p in params if sympy.Symbol(p) not in e.free_symbols]
     if not syms:
-        return sympy.srepr(e)
+        return sympy.srepr(e), unused
     if len(syms) > MAX_PERMUTED:
         perms = [syms]
     else:
         perms = itertools.permutations(syms)
-    best = None
+    best, order = None, None
     for perm in perms:
         cand = sympy.srepr(e.subs({s: sympy.Symbol(f"p{i}") for i, s in enumerate(perm)}, simultaneous=True))
         if best is None or cand < best:
-            best = cand
-    return best
+            best, order = cand, [s.name for s in perm]
+    return best, order + unused
 
 
 def identity_key(p: Process) -> tuple:
     """Spec section 10: species with roles and stoichiometry, plus the canonical rate-law form."""
+    return _key_and_order(p)[0]
+
+
+def param_order(p: Process) -> list[str]:
+    """p's parameter names in canonical position order: processes with the same key correspond position by position,
+    whatever their parameters are called."""
+    return _key_and_order(p)[1]
+
+
+def _key_and_order(p: Process) -> tuple[tuple, list[str]]:
     consumed = sorted(p.consumed)
     produced = sorted(p.produced)
     influencing = sorted(p.influencing)
     tokens = role_tokens([s for s, _ in consumed], [s for s, _ in produced], influencing)
-    form = canonical_form(parse(p.expr), tokens, [q.name for q in p.params])
-    return (tuple(consumed), tuple(produced), tuple(influencing), form)
+    form, order = _canonical(parse(p.expr), tokens, [q.name for q in p.params])
+    return (tuple(consumed), tuple(produced), tuple(influencing), form), order
 
 
 def process_id(key: tuple) -> str:
@@ -79,5 +96,5 @@ def process_id(key: tuple) -> str:
 
 def assign_ids(processes: list[Process]) -> None:
     for p in processes:
-        p.key = identity_key(p)
+        p.key, p.param_order = _key_and_order(p)
         p.pid = process_id(p.key)
